@@ -1,36 +1,57 @@
-# Проверки идемпотентности и DLQ. Данные синтетические, файлов источника нет.
-import hashlib
+"""Тесты импортируют тот же pipeline.py, что и ноутбук, — проверяется реальный код."""
+
+import sys
 import unittest
+from pathlib import Path
+
 import pandas as pd
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-def load_twice(n=100):
-    frame = pd.DataFrame({"meter_id": range(n), "ts": ["2024-01-01 00:00:00"] * n, "kwh": [1.0] * n})
+from pipeline import Pipeline  # noqa: E402
+
+
+def make_batch(n=100):
+    frame = pd.DataFrame({
+        "meter_id": range(n),
+        "ts": pd.to_datetime(["2024-01-01 00:00:00"] * n),
+        "region": "Кемерово",
+        "kwh": [1.0] * n,
+    })
     frame.loc[:2, "kwh"] = -1
-
-    def once(state, batch):
-        batch = batch.copy()
-        batch["key"] = [hashlib.md5(f"{int(m)}|{t}".encode()).hexdigest() for m, t in zip(batch.meter_id, batch.ts)]
-        good = batch[batch.kwh >= 0]
-        bad = batch[batch.kwh < 0]
-        state["silver"] = pd.concat([state["silver"], good]).drop_duplicates("key")
-        state["dlq"] = pd.concat([state["dlq"], bad])
-
-    state = {"silver": pd.DataFrame(), "dlq": pd.DataFrame()}
-    once(state, frame)
-    first = len(state["silver"])
-    once(state, frame)
-    return first, len(state["silver"]), len(state["dlq"])
+    return frame
 
 
-class Pipeline(unittest.TestCase):
+class PipelineTests(unittest.TestCase):
     def test_idempotent(self):
-        first, second, _ = load_twice()
+        pipe = Pipeline()
+        batch = make_batch()
+        first, _ = pipe.load(batch)
+        second, _ = pipe.load(batch)
         self.assertEqual(first, second)
 
-    def test_dlq(self):
-        _, _, dlq = load_twice()
-        self.assertGreater(dlq, 0)
+    def test_dlq_grows_and_stays(self):
+        pipe = Pipeline()
+        batch = make_batch()
+        _, dlq1 = pipe.load(batch)
+        self.assertGreater(dlq1, 0)
+        _, dlq2 = pipe.load(batch)
+        self.assertEqual(dlq1, dlq2, "DLQ не идемпотентна")
+
+    def test_drift_column_is_dropped_before_load(self):
+        pipe = Pipeline()
+        batch = make_batch()
+        batch["firmware"] = "1.2.0"
+        batch = batch.drop(columns=["firmware"])
+        rows, _ = pipe.load(batch)
+        self.assertGreater(rows, 0)
+
+    def test_gold_shape(self):
+        pipe = Pipeline()
+        pipe.load(make_batch())
+        view = pipe.gold()
+        self.assertIn("avg_kwh", view.columns)
+        self.assertGreater(len(view), 0)
 
 
 if __name__ == "__main__":

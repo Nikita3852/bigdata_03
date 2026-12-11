@@ -1,0 +1,15 @@
+name: pipeline
+on: [push, pull_request]
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install pandas pyyaml
+      - name: unittest
+        run: python -m unittest discover -s tests -v
+      - name: yaml parse
+        run: python -c "import glob, yaml; [yaml.safe_load(open(p, encoding='utf-8')) for p in glob.glob('**/*.y*ml', recursive=True)]"
